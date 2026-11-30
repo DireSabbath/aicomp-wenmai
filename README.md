@@ -2,6 +2,8 @@
 
 2026 AIC「AI+开源」作品。热门传统文化视频下的弹幕很多，人工按六维十七类来编码看不过来。这个仓库把码表做成可复算的流程：规则负责可解释的编码，字符模型对照规则还盖不住的说法，离线页面把时间、符号和载体分组画出来。
 
+赛题资料、方案与仿真放在 [`plan/`](plan/)（原 `aicomp-wenmai-plan` 仓库，已合并进来）。
+
 ```bash
 python -m wenmai eval
 python -m unittest wenmai.test_wenmai
