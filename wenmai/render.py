@@ -47,26 +47,32 @@ def _hbar(
     places: int | None = None,
     title: str = "条形图",
     bind: bool = True,
+    row_cap: float = 74.0,
 ) -> str:
     if not rows:
         return "<p class='empty'>这一项还没有数。</p>"
     peak = max(value for _, value, _ in rows) or 1
-    height = 8 + len(rows) * 28
+    # 行数少的图拉高行高，免得一页只放一张矮图
+    row = max(28.0, min(row_cap, 430.0 / len(rows)))
+    bar_h = min(26.0, row * 0.5)
+    size = f" style='font-size:{min(18.0, 12 + (row - 28) * 0.14):.1f}px'"
+    height = 8 + len(rows) * row
     span = max(40, width - label_w - value_w)
     parts = [
-        f"<svg viewBox='0 0 {width} {height}' class='chart' role='img'>",
+        f"<svg viewBox='0 0 {width} {height:.0f}' class='chart' role='img'>",
         f"<title>{_esc(title)}</title>",
     ]
     for index, (label, value, color) in enumerate(rows):
-        y = 8 + index * 28
+        y = 8 + index * row
+        mid = y + row / 2
         bar = span * (value / peak)
         shown = _fmt(value, places) + suffix
         opener = f"<g data-code='{_esc(label)}' class='hit'>" if bind else "<g>"
         parts.append(
             opener
-            + f"<text x='0' y='{y + 16}' class='lab'>{_esc(label)}</text>"
-            f"<rect x='{label_w}' y='{y + 4}' width='{bar:.1f}' height='16' fill='{color}'></rect>"
-            f"<text x='{label_w + bar + 8:.1f}' y='{y + 16}' class='val'>{_esc(shown)}</text>"
+            + f"<text x='0' y='{mid + 5:.1f}' class='lab'{size}>{_esc(label)}</text>"
+            f"<rect x='{label_w}' y='{mid - bar_h / 2:.1f}' width='{bar:.1f}' height='{bar_h:.1f}' fill='{color}'></rect>"
+            f"<text x='{label_w + bar + 8:.1f}' y='{mid + 5:.1f}' class='val'{size}>{_esc(shown)}</text>"
             f"<title>{_esc(label)} {_esc(shown)}</title></g>"
         )
     parts.append("</svg>")
@@ -84,6 +90,232 @@ def _swatches(items: list[tuple[str, str]]) -> str:
     return "<div class='legend-row'>" + "".join(
         f"<span class='swatch' style='--c:{color}'>{_esc(label)}</span>" for label, color in items
     ) + "</div>"
+
+
+def _keynote(html: str) -> str:
+    return f"<p class='keynote'>{html}</p>" if html else ""
+
+
+def _per10k_of(summary: dict, dim: str) -> float:
+    danmaku = summary.get("danmaku") or 0
+    return (summary.get("by_dimension") or {}).get(dim, 0) * 10000 / danmaku if danmaku else 0.0
+
+
+def _title_chips(summary: dict) -> str:
+    dims = summary.get("dimensions") or []
+    by_dim = summary.get("by_dimension") or {}
+    if not dims:
+        return ""
+    chips = "".join(
+        f"<span class='chip dim' style='--c:{DIM_COLOR.get(dim, '#333')}'>{_esc(dim)}"
+        f"<small>{by_dim.get(dim, 0):,} 条 · 每万条 {_per10k_of(summary, dim):.1f}</small></span>"
+        for dim in dims
+    )
+    return f"<h3>六个维度在这批弹幕里的位置</h3><div class='chips'>{chips}</div>"
+
+
+def _group_chips(summary: dict) -> str:
+    rows = [
+        (info.get("title") or "", int(info.get("videos") or 0), int(info.get("empty") or 0))
+        for _, info in _group_rows(summary)
+    ]
+    if not rows:
+        return ""
+    chips = "".join(
+        f"<span class='chip grp'>{_esc(title)}<small>{videos:,} 支 · 空池 {empty:,}</small></span>"
+        for title, videos, empty in rows
+    )
+    return f"<h3>五组载体</h3><div class='chips'>{chips}</div>"
+
+
+def _per10k_note(summary: dict) -> str:
+    dims = summary.get("dimensions") or []
+    cells = sorted(((_per10k_of(summary, dim), dim) for dim in dims), reverse=True)
+    if not cells or cells[0][0] <= 0:
+        return ""
+    hi, lo = cells[0], cells[-1]
+    gap = f"，相差 {hi[0] / lo[0]:.0f} 倍" if lo[0] > 0 else ""
+    return _keynote(
+        f"最高是{_esc(hi[1])}，每万条 {hi[0]:.1f} 次；最低是{_esc(lo[1])}，{lo[0]:.1f} 次{gap}。"
+    )
+
+
+def _rate_note(summary: dict) -> str:
+    dims = summary.get("dimensions") or []
+    cells = []
+    for _, info in _group_rows(summary):
+        rates = info.get("dimension_rate") or {}
+        for dim in dims:
+            value = float(rates.get(dim) or 0)
+            if value > 0:
+                cells.append((value, info.get("title") or "", dim))
+    if not cells:
+        return ""
+    cells.sort(reverse=True)
+    hi, lo = cells[0], cells[-1]
+    return _keynote(
+        f"最深的格子是{_esc(hi[1])} × {_esc(hi[2])}，每千条弹幕 {hi[0] * 1000:.2f} 次；"
+        f"最浅的是{_esc(lo[1])} × {_esc(lo[2])}，{lo[0] * 1000:.3f} 次。"
+    )
+
+
+def _lift_note(summary: dict) -> str:
+    dims = summary.get("dimensions") or []
+    cells = []
+    for _, info in _group_rows(summary):
+        lifts = info.get("lift") or {}
+        for dim in dims:
+            value = float(lifts.get(dim) or 0)
+            if value > 0:
+                cells.append((value, info.get("title") or "", dim))
+    if not cells:
+        return ""
+    cells.sort(reverse=True)
+    hi, lo = cells[0], cells[-1]
+    return _keynote(
+        f"最高 {_esc(hi[1])} × {_esc(hi[2])} {hi[0]:.2f} 倍，最低 {_esc(lo[1])} × {_esc(lo[2])} {lo[0]:.2f} 倍。"
+        "低于 1 的格子也在说话：那一组的观众几乎不从这一维接收。"
+    )
+
+
+def _conc_note(summary: dict) -> str:
+    table = summary.get("concentration") or {}
+    cells = [
+        (float(info.get("top_share") or 0), code)
+        for code, info in table.items()
+        if info.get("videos")
+    ]
+    if not cells:
+        return ""
+    cells.sort(reverse=True)
+    hi, lo = cells[0], cells[-1]
+    return _keynote(
+        f"最集中是{_esc(hi[1])}，头部一片占 {hi[0]:.1%}；最分散是{_esc(lo[1])}，{lo[0]:.1%}。"
+        "头部占比越高，越要回头对上上一张的绝对比例。"
+    )
+
+
+def _symbol_note(summary: dict) -> str:
+    table = summary.get("symbol_dimension") or {}
+    dims = summary.get("dimensions") or []
+    if not table or not dims:
+        return ""
+    total = sum(sum(int(counts.get(dim) or 0) for dim in dims) for counts in table.values())
+    know = sum(int(counts.get("知识认知") or 0) for counts in table.values())
+    best = None
+    for category, counts in table.items():
+        for dim in dims:
+            if dim == "知识认知":
+                continue
+            value = int(counts.get(dim) or 0)
+            if value and (best is None or value > best[0]):
+                best = (value, category, dim)
+    text = f"点到符号的弹幕里，{know / total:.0%} 落在知识认知，所以那一列几乎吸走所有点名；去掉这一列" if total else ""
+    if best:
+        text += f"，最密的是{_esc(best[1])} × {_esc(best[2])}，{best[0]:,} 次。"
+    return _keynote(text)
+
+
+def _binding_note(summary: dict) -> str:
+    rows = [item for item in (summary.get("symbol_bindings") or []) if item.get("bound")]
+    if not rows:
+        return ""
+    rows.sort(key=lambda item: item["lift"][item["bound"]], reverse=True)
+    top = rows[0]
+    dim = top["bound"]
+    return _keynote(
+        f"绑得最紧的是「{_esc(top['name'])}」→ {_esc(dim)}：{top['count']:,} 条点名里有 "
+        f"{top['by_dimension'].get(dim, 0):,} 条同时落在这一维，是其他符号点名的 {top['lift'][dim]:.2f} 倍。"
+        "倍数越高，基底越薄，要连着第二列一起读。"
+    )
+
+
+def _residue_note(summary: dict) -> str:
+    rows = summary.get("residue_bigrams") or []
+    if not rows:
+        return ""
+    top = "、".join(f"{_esc(item['gram'])}（{item['count']:,}）" for item in rows[:3])
+    return _keynote(
+        f"排在最前的是 {top}。这些是口语骨架和纯情绪，码表不收，所以命中率停在 "
+        f"{_pct(summary.get('coded_rate') or 0)}；这不是漏标。"
+    )
+
+
+def _eval_table(summary: dict) -> str:
+    rules = summary.get("rules_core") or {}
+    rule_hard = summary.get("rules_hard") or {}
+    model = summary.get("model_core") or {}
+    model_hard = summary.get("model_hard") or {}
+    if not rules and not model:
+        return ""
+
+    def cell(item: dict) -> str:
+        if not item:
+            return "<td>—</td><td>—</td><td>—</td>"
+        return (
+            f"<td>{_pct(float(item.get('exact_match') or 0))}</td>"
+            f"<td>{float(item.get('micro_f1') or 0):.3f}</td>"
+            f"<td>{float(item.get('macro_f1') or 0):.3f}</td>"
+        )
+
+    return (
+        "<table class='plain'><thead>"
+        "<tr><th rowspan='2'>来源</th><th colspan='3'>33 条核心句</th><th colspan='3'>8 条难句</th></tr>"
+        "<tr><th>精确匹配</th><th>micro F1</th><th>macro F1</th>"
+        "<th>精确匹配</th><th>micro F1</th><th>macro F1</th></tr></thead><tbody>"
+        f"<tr><td>规则</td>{cell(rules)}{cell(rule_hard)}</tr>"
+        f"<tr><td>字符模型</td>{cell(model)}{cell(model_hard)}</tr>"
+        "</tbody></table>"
+    )
+
+
+def _model_misses(summary: dict) -> str:
+    misses = (summary.get("model_core") or {}).get("misses") or []
+    if not misses:
+        return ""
+    items = "".join(
+        "<li><code>{}</code> 少标 {}；多标 {}</li>".format(
+            _esc(item.get("text") or ""),
+            "、".join(_esc(name) for name in (item.get("missing") or [])) or "无",
+            "、".join(_esc(name) for name in (item.get("extra") or [])) or "无",
+        )
+        for item in misses
+    )
+    return f"<h3>字符模型在核心句上错的那 {len(misses)} 条</h3><ul class='misses'>{items}</ul>"
+
+
+def _funnel_table(summary: dict) -> str:
+    videos = int(summary.get("videos") or 0)
+    pending = int(summary.get("pending") or 0)
+    empty = int(summary.get("empty_pools") or 0)
+    counted = int((summary.get("timeline") or {}).get("videos") or 0)
+    rows = [
+        ("清单在热门线上", videos + pending, "五组载体，按播放取头部"),
+        ("接口读到并落盘", videos, f"还差 {pending} 支没落盘" if pending else "全部落盘"),
+        ("当前池里有弹幕", videos - empty, f"空池 {empty:,} 支"),
+        ("不少于 30 条，进了时序曲线", counted, "少于 30 条的不进曲线"),
+    ]
+    body = "".join(
+        f"<tr><td>{_esc(name)}</td><td>{count:,}</td><td>{_esc(note)}</td></tr>"
+        for name, count, note in rows
+    )
+    return (
+        "<h3>从清单到曲线的口径链</h3>"
+        "<table class='plain'><thead><tr><th>环节</th><th>片子</th><th>说明</th></tr></thead>"
+        f"<tbody>{body}</tbody></table>"
+    )
+
+
+def _closing(summary: dict) -> str:
+    items = [
+        f"命中率：{summary.get('coded', 0):,} / {summary.get('danmaku', 0):,} 条落入十七类，"
+        f"{_pct(summary.get('coded_rate') or 0)}。短句和纯情绪按码表定义不收，不是漏标。",
+        f"空池：{summary.get('empty_pools', 0):,} 支视频的公开池现在为空，是拉到了没有字。",
+        f"银标不是金标：规则在 {summary.get('train_size', 0)} 条自写句上全对，只说明操作化定义锁住了，"
+        "不能说规则在真实弹幕上没有错。",
+        "倍数要带基线读：载体倍数的分母是全库同一维比例，符号倍数的分母是所有点到符号的弹幕。",
+    ]
+    return "".join(f"<li>{_esc(line)}</li>" for line in items)
 
 
 def _per_10k(summary: dict) -> str:
@@ -107,13 +339,16 @@ def _composition(summary: dict) -> str:
     width = 920
     label_w = 132
     bar_w = width - label_w - 16
-    height = 12 + len(rows) * 36
-    parts = [f"<svg viewBox='0 0 {width} {height}' class='chart' role='img'><title>组内维度构成</title>"]
+    row = max(36.0, min(84.0, 420.0 / len(rows)))
+    bar_h = min(32.0, row * 0.44)
+    height = 8 + len(rows) * row
+    parts = [f"<svg viewBox='0 0 {width} {height:.0f}' class='chart' role='img'><title>组内维度构成</title>"]
     for index, (_, info) in enumerate(rows):
         counts = [int((info.get("by_dimension") or {}).get(dim) or 0) for dim in dims]
         total = sum(counts) or 1
-        y = 8 + index * 36
-        parts.append(f"<text x='0' y='{y + 20}' class='lab'>{_esc(info.get('title') or '')}</text>")
+        y = 8 + index * row
+        mid = y + row / 2
+        parts.append(f"<text x='0' y='{mid + 6:.1f}' class='lab'>{_esc(info.get('title') or '')}</text>")
         x = label_w
         for dim, count in zip(dims, counts):
             width_i = bar_w * count / total
@@ -122,12 +357,12 @@ def _composition(summary: dict) -> str:
             color = DIM_COLOR.get(dim, "#333")
             share = count / total
             parts.append(
-                f"<rect x='{x:.1f}' y='{y + 4}' width='{max(width_i, 0.8):.1f}' height='22' fill='{color}'>"
+                f"<rect x='{x:.1f}' y='{mid - bar_h / 2:.1f}' width='{max(width_i, 0.8):.1f}' height='{bar_h:.1f}' fill='{color}'>"
                 f"<title>{_esc(info.get('title') or '')} · {_esc(dim)} {share:.1%}</title></rect>"
             )
             if width_i >= 46:
                 parts.append(
-                    f"<text x='{x + width_i / 2:.1f}' y='{y + 19}' class='onbar' text-anchor='middle'>{share:.0%}</text>"
+                    f"<text x='{x + width_i / 2:.1f}' y='{mid + 4:.1f}' class='onbar' text-anchor='middle'>{share:.0%}</text>"
                 )
             x += width_i
     parts.append("</svg>")
@@ -148,20 +383,23 @@ def _pools(summary: dict) -> str:
     label_w = 132
     value_w = 150
     bar_max = width - label_w - value_w
-    height = 8 + len(rows) * 32
+    row = max(32.0, min(84.0, 420.0 / len(rows)))
+    bar_h = min(30.0, row * 0.44)
+    height = 8 + len(rows) * row
     peak = max(empty + live for _, empty, live in rows) or 1
-    parts = [f"<svg viewBox='0 0 {width} {height}' class='chart' role='img'><title>有字的池和空池</title>"]
+    parts = [f"<svg viewBox='0 0 {width} {height:.0f}' class='chart' role='img'><title>有字的池和空池</title>"]
     for index, (title, empty, live) in enumerate(rows):
-        y = 8 + index * 32
+        y = 8 + index * row
+        mid = y + row / 2
         live_w = bar_max * live / peak
         empty_w = bar_max * empty / peak
         parts.append(
-            f"<text x='0' y='{y + 18}' class='lab'>{_esc(title)}</text>"
-            f"<rect x='{label_w}' y='{y + 6}' width='{live_w:.1f}' height='16' fill='#2f6f62'>"
+            f"<text x='0' y='{mid + 6:.1f}' class='lab'>{_esc(title)}</text>"
+            f"<rect x='{label_w}' y='{mid - bar_h / 2:.1f}' width='{live_w:.1f}' height='{bar_h:.1f}' fill='#2f6f62'>"
             f"<title>{_esc(title)} 有字 {live}</title></rect>"
-            f"<rect x='{label_w + live_w:.1f}' y='{y + 6}' width='{empty_w:.1f}' height='16' fill='#c4b8a5'>"
+            f"<rect x='{label_w + live_w:.1f}' y='{mid - bar_h / 2:.1f}' width='{empty_w:.1f}' height='{bar_h:.1f}' fill='#c4b8a5'>"
             f"<title>{_esc(title)} 空池 {empty}</title></rect>"
-            f"<text x='{label_w + live_w + empty_w + 8:.1f}' y='{y + 18}' class='val'>{live:,} 有字 / {empty:,} 空</text>"
+            f"<text x='{label_w + live_w + empty_w + 8:.1f}' y='{mid + 6:.1f}' class='val'>{live:,} 有字 / {empty:,} 空</text>"
         )
     parts.append("</svg>")
     legend = _swatches([("有字的当前池", "#2f6f62"), ("当前池为空", "#c4b8a5")])
@@ -216,9 +454,9 @@ def _stay(summary: dict) -> str:
                 )
     flows.sort(key=lambda item: item[1], reverse=True)
     stay_rows = [(label, value * 100, color) for label, value, color in stays]
-    stay_chart = _hbar(stay_rows, places=1, suffix="%", title="停留率", bind=False)
+    stay_chart = _hbar(stay_rows, places=1, suffix="%", title="停留率", bind=False, row_cap=44)
     flow_chart = (
-        _hbar(flows, width=920, label_w=220, title="换到另一维", bind=False)
+        _hbar(flows, width=920, label_w=220, title="换到另一维", bind=False, row_cap=44)
         if flows
         else "<p class='empty'>相邻进度里，换到另一维的次数都少于 8。</p>"
     )
@@ -251,7 +489,7 @@ def _lines(summary: dict) -> str:
     series = timeline.get("series") or {}
     if not series or not timeline.get("videos"):
         return "<p class='empty'>还没有足够长的片子来画进度曲线。</p>"
-    width, height = 860, 280
+    width, height = 860, 340
     left, right, top, bottom = 48, 16, 16, 32
     inner_w = width - left - right
     inner_h = height - top - bottom
@@ -298,7 +536,7 @@ def _heatmap(summary: dict) -> str:
     rows = [(key, info) for key, info in groups.items() if info.get("danmaku")]
     if not rows or not dims:
         return "<p class='empty'>还没有载体分组。</p>"
-    cell_w, cell_h = 92, 36
+    cell_w, cell_h = 92, 54
     label_w = 120
     width = label_w + cell_w * len(dims) + 8
     height = 36 + cell_h * len(rows) + 8
@@ -332,18 +570,19 @@ def _matrix(summary: dict) -> str:
     if not codes or not co:
         return "<p class='empty'>还没有共现。</p>"
     cell = 28
-    left = 108
+    left = 96
+    head = 88
     width = left + cell * len(codes) + 8
-    height = 108 + cell * len(codes) + 8
+    height = head + cell * len(codes) + 8
     parts = [
         f"<svg viewBox='0 0 {width} {height}' class='chart matrix' role='img'><title>类别共现</title>"
     ]
     for index, code in enumerate(codes):
         x = left + index * cell + cell / 2
-        y = left + index * cell + 16
+        y = head + index * cell + 18
         parts.append(
-            f"<text x='{x:.1f}' y='100' class='tiny' text-anchor='end' transform='rotate(-55 {x:.1f} 100)'>{_esc(code)}</text>"
-            f"<text x='100' y='{y:.1f}' class='tiny' text-anchor='end'>{_esc(code)}</text>"
+            f"<text class='vlab' x='{x - 7:.1f}' y='6' text-anchor='start'>{_esc(code)}</text>"
+            f"<text x='{left - 8}' y='{y:.1f}' class='tiny' text-anchor='end'>{_esc(code)}</text>"
         )
     for i, left_code in enumerate(codes):
         for j, right_code in enumerate(codes):
@@ -355,7 +594,7 @@ def _matrix(summary: dict) -> str:
                 value = both / union if union else 0.0
             color = DIM_COLOR.get(_dim_of(summary, left_code), "#333")
             x = left + j * cell
-            y = 108 + i * cell
+            y = head + i * cell
             parts.append(
                 f"<rect x='{x + 1}' y='{y + 1}' width='{cell - 2}' height='{cell - 2}' fill='{color}' fill-opacity='{0.06 + 0.94 * value:.3f}'>"
                 f"<title>{_esc(left_code)} × {_esc(right_code)} {value:.2f}</title></rect>"
@@ -391,7 +630,7 @@ def _lift(summary: dict) -> str:
     rows = [(key, info) for key, info in groups.items() if info.get("danmaku") and info.get("lift")]
     if not rows or not dims:
         return "<p class='empty'>还没有足够的载体来算相对抬升。</p>"
-    cell_w, cell_h = 92, 36
+    cell_w, cell_h = 92, 54
     label_w = 120
     width = label_w + cell_w * len(dims) + 8
     height = 36 + cell_h * len(rows) + 8
@@ -511,7 +750,7 @@ def _transitions(summary: dict) -> str:
     dims = summary.get("dimensions") or []
     if not matrix or not any(any(row) for row in matrix):
         return "<p class='empty'>还没有不少于 30 条弹幕的片子来看维度怎么接上。</p>"
-    cell_w, cell_h = 108, 36
+    cell_w, cell_h = 108, 54
     label_w = 108
     width = label_w + cell_w * len(dims) + 8
     height = 36 + cell_h * len(dims) + 8
@@ -544,16 +783,17 @@ def _pmi(summary: dict) -> str:
     if not codes or not matrix or not any(any(row) for row in matrix):
         return "<p class='empty'>还没有足够的共现来算点互信息。</p>"
     cell = 28
-    left = 108
+    left = 96
+    head = 88
     width = left + cell * len(codes) + 8
-    height = 108 + cell * len(codes) + 8
+    height = head + cell * len(codes) + 8
     parts = [f"<svg viewBox='0 0 {width} {height}' class='chart matrix' role='img'><title>点互信息</title>"]
     for index, code in enumerate(codes):
         x = left + index * cell + cell / 2
-        y = left + index * cell + 16
+        y = head + index * cell + 18
         parts.append(
-            f"<text x='{x:.1f}' y='100' class='tiny' text-anchor='end' transform='rotate(-55 {x:.1f} 100)'>{_esc(code)}</text>"
-            f"<text x='100' y='{y:.1f}' class='tiny' text-anchor='end'>{_esc(code)}</text>"
+            f"<text class='vlab' x='{x - 7:.1f}' y='6' text-anchor='start'>{_esc(code)}</text>"
+            f"<text x='{left - 8}' y='{y:.1f}' class='tiny' text-anchor='end'>{_esc(code)}</text>"
         )
     for i, left_code in enumerate(codes):
         for j, right_code in enumerate(codes):
@@ -561,7 +801,7 @@ def _pmi(summary: dict) -> str:
             color = "#9c2b1e" if value >= 0 else "#2457a6"
             opacity = 0.05 + 0.95 * min(1, abs(value) / 1.5)
             x = left + j * cell
-            y = 108 + i * cell
+            y = head + i * cell
             parts.append(
                 f"<rect x='{x + 1}' y='{y + 1}' width='{cell - 2}' height='{cell - 2}' fill='{color}' fill-opacity='{opacity:.3f}'>"
                 f"<title>{_esc(left_code)} × {_esc(right_code)} PMI {value:.2f}</title></rect>"
@@ -576,7 +816,7 @@ def _symbol_dims(summary: dict) -> str:
     if not table or not dims:
         return ""
     rows = sorted(table.items(), key=lambda item: -sum(item[1].values()))
-    cell_w, cell_h = 92, 36
+    cell_w, cell_h = 92, 54
     label_w = 108
     width = label_w + cell_w * len(dims) + 8
     height = 36 + cell_h * len(rows) + 8
@@ -779,6 +1019,282 @@ const VIDEO = {data};
 """
 
 
+PAGE_CSS = """
+:root { color-scheme: light; --ink:#1b1814; --paper:#f4f0e7; --card:#fffdf8; --line:#ded4c3; --rule:#ece5d7; --muted:#5f574a; --accent:#9c2b1e; }
+* { box-sizing: border-box; }
+html, body { height:100%; }
+body { margin:0; background:var(--paper); color:var(--ink); font:16px/1.62 "Segoe UI","PingFang SC","Noto Sans SC",sans-serif; -webkit-font-smoothing:antialiased; }
+body.deck { overflow:hidden; }
+/* 翻页骨架 */
+#deck { position:fixed; inset:0; display:flex; transition:transform .5s cubic-bezier(.33,0,.2,1); will-change:transform; }
+.page { flex:0 0 100vw; height:100vh; height:100dvh; overflow-y:auto; overflow-x:hidden; scrollbar-width:thin; scrollbar-color:#c6b9a3 transparent; }
+.page::-webkit-scrollbar { width:9px; }
+.page::-webkit-scrollbar-thumb { background:#c6b9a3; border-radius:5px; }
+.page::-webkit-scrollbar-track { background:transparent; }
+.sheet { max-width:1180px; margin:0 auto; padding:64px 56px 104px; }
+/* 固定框架 */
+.chrome { position:fixed; inset:0; z-index:9; pointer-events:none; }
+.chrome .bar { position:absolute; inset:0 0 auto; height:3px; background:rgba(27,24,20,.06); }
+.chrome .bar i { display:block; height:100%; width:0; background:var(--accent); transition:width .4s ease; }
+.runhead { position:absolute; inset:0 0 auto; display:flex; justify-content:space-between; gap:16px; padding:calc(16px * var(--chrome,1)) calc(34px * var(--chrome,1)) 0; font-size:calc(11.5px * var(--chrome,1)); letter-spacing:.16em; color:var(--muted); }
+.runhead b { font-weight:500; color:var(--ink); }
+.rail { position:absolute; right:22px; top:50%; transform:translateY(-50%) scale(var(--chrome,1)); transform-origin:100% 50%; display:flex; flex-direction:column; gap:6px; pointer-events:auto; }
+.rail button { width:7px; height:7px; padding:0; border:0; border-radius:50%; background:#c8bba4; cursor:pointer; transition:transform .2s, background .2s; }
+.rail button:hover { background:var(--muted); transform:scale(1.4); }
+.rail button.on { background:var(--accent); transform:scale(1.6); }
+.nav { position:absolute; right:34px; bottom:26px; transform:scale(var(--chrome,1)); transform-origin:100% 100%; display:flex; align-items:center; gap:2px; padding:4px 6px 4px 4px; background:var(--card); border:1px solid var(--line); border-radius:999px; box-shadow:0 2px 12px rgba(70,50,25,.09); pointer-events:auto; }
+.nav button { width:30px; height:30px; padding:0; border:0; border-radius:50%; background:none; color:var(--ink); font-size:17px; line-height:1; cursor:pointer; }
+.nav button:hover:enabled { background:rgba(156,43,30,.1); color:var(--accent); }
+.nav button:disabled { color:#c8bca8; cursor:default; }
+.nav span { min-width:56px; font:12px/1 ui-monospace,SFMono-Regular,Menlo,monospace; color:var(--muted); text-align:center; }
+.more { position:absolute; left:34px; bottom:28px; transform:scale(var(--chrome,1)); transform-origin:0 100%; display:none; align-items:center; gap:6px; padding:5px 12px; border:1px solid var(--line); border-radius:999px; background:var(--card); font-size:12px; color:var(--muted); }
+.more.on { display:flex; }
+/* 文字 */
+.kicker { margin:0 0 20px; font-size:12px; letter-spacing:.22em; color:var(--accent); }
+h1 { margin:0 0 22px; font:600 62px/1.05 "Iowan Old Style","Palatino Linotype","Songti SC","Noto Serif SC",serif; letter-spacing:-.015em; }
+.lead { max-width:66ch; margin:0; color:var(--muted); font-size:17px; }
+h2 { margin:0 0 16px; font:600 30px/1.28 "Iowan Old Style","Palatino Linotype","Songti SC","Noto Serif SC",serif; }
+.sheet > h2::before { content:""; display:block; width:36px; height:3px; margin-bottom:16px; background:var(--accent); }
+h3 { margin:24px 0 10px; font:600 16px/1.4 "Songti SC","Noto Serif SC",serif; }
+.note { margin:0 0 22px; max-width:82ch; color:var(--muted); font-size:15px; }
+p { margin:0 0 14px; }
+/* 概况 */
+.stats, .metrics { display:flex; flex-wrap:wrap; gap:1px; background:var(--line); border:1px solid var(--line); }
+.stats { margin:36px 0 0; }
+.metrics { margin:0 0 26px; }
+.stat { flex:1 1 190px; min-width:0; padding:18px 20px; background:var(--card); }
+.stat span { display:block; margin-bottom:8px; font-size:12px; letter-spacing:.06em; color:var(--muted); }
+.stat strong { font:600 30px/1.1 "Iowan Old Style","Palatino Linotype",serif; }
+/* 图 */
+.chart { display:block; width:100%; height:auto; background:var(--card); border:1px solid var(--line); }
+svg.matrix { max-width:660px; margin:0 auto; }
+svg.narrow { max-width:720px; margin:0 auto; }
+svg.chart + svg.chart { margin-top:-1px; }
+.lab { font-size:13px; fill:var(--ink); }
+.val, .tick, .cell { font-size:12px; fill:var(--muted); }
+.tiny { font-size:11px; fill:var(--muted); }
+.vlab { writing-mode:vertical-rl; text-orientation:upright; font-size:12px; fill:var(--ink); }
+.grid { stroke:var(--line); stroke-width:1; }
+.legend-row { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 16px; }
+.legend, .swatch { display:inline-flex; align-items:center; padding:5px 11px; border:1px solid var(--line); border-radius:999px; background:var(--card); font:inherit; font-size:13px; color:var(--ink); }
+.legend { cursor:pointer; }
+.legend:hover { border-color:var(--accent); }
+.legend::before, .swatch::before { content:""; width:9px; height:9px; margin-right:7px; border-radius:50%; background:var(--c); }
+.legend.off { opacity:.32; }
+.onbar { font-size:11px; fill:var(--card); }
+/* 交互块 */
+.findings { margin:0; padding-left:1.3em; columns:2; column-gap:56px; }
+.findings.solo { columns:1; font-size:16.5px; }
+.findings li { margin:0 0 10px; break-inside:avoid; }
+@media (max-width: 980px) { .findings { columns:1; } }
+#focus { min-height:3.4em; padding:14px 16px; border-left:3px solid var(--accent); background:var(--card); font-size:15px; }
+.chips { display:flex; flex-wrap:wrap; gap:8px; }
+.chip { padding:5px 10px; border:1px solid var(--line); background:var(--card); font-size:13px; }
+.chip small { margin-left:7px; color:var(--muted); }
+.chip.dim { display:inline-flex; flex-direction:column; gap:2px; padding:9px 14px; border-left:3px solid var(--c); font-size:15px; }
+.chip.dim small { margin:0; }
+.chip.grp { font-size:14px; padding:8px 12px; }
+.chip.grp small { margin-left:8px; }
+.keynote { margin:16px 0 0; padding:10px 14px; border-left:3px solid var(--accent); background:var(--card); font-size:14.5px; }
+.cap { margin:16px 0 8px; font-size:13px; color:var(--muted); }
+.misses { margin:0; padding-left:1.3em; font-size:14.5px; }
+.misses li { margin:0 0 6px; }
+.misses code { font:13px/1.5 ui-monospace,monospace; color:var(--ink); }
+.warn { padding:10px 14px; border:1px solid #e3c49b; border-left:3px solid #c8892f; background:#fdf4e6; font-size:14px; }
+.empty { margin:0; color:var(--muted); }
+input.search { width:100%; max-width:34em; padding:10px 12px; border:1px solid var(--line); background:var(--card); font:inherit; font-size:14px; }
+input.search:focus { outline:2px solid rgba(156,43,30,.35); outline-offset:1px; }
+.match { display:block; width:100%; margin-top:-1px; padding:9px 12px; border:1px solid var(--line); background:var(--card); font:inherit; font-size:14px; text-align:left; cursor:pointer; }
+.match:hover { background:#f7f2e7; }
+.detail { margin-top:14px; padding:16px 18px; border:1px solid var(--line); background:var(--card); font-size:14.5px; }
+.detail strong { display:block; margin-bottom:6px; }
+.hit { cursor:pointer; }
+/* 表 */
+table.plain { width:100%; margin:0 0 22px; border:1px solid var(--line); border-collapse:separate; border-spacing:0; background:var(--card); font-size:14px; }
+table.plain th { position:sticky; top:0; z-index:2; padding:10px 12px; border-bottom:1px solid var(--line); background:#efe8da; font-weight:600; text-align:left; white-space:nowrap; }
+table.plain td { padding:9px 12px; border-bottom:1px solid var(--rule); vertical-align:top; }
+table.plain tr:last-child td { border-bottom:0; }
+table.plain tbody tr:nth-child(even) td { background:#faf7f0; }
+table.plain tbody tr:hover td { background:#f4eee1; }
+/* 定义 */
+dl.defs { display:grid; grid-template-columns:9.5em minmax(0,1fr) 9.5em minmax(0,1fr); gap:22px 28px; margin:0; }
+dl.defs dt { font-weight:600; cursor:pointer; }
+dl.defs dt:hover { color:var(--accent); }
+dl.defs dd { margin:0; color:var(--muted); font-size:15.5px; line-height:1.6; }
+dl.defs .dimtag { display:block; margin-top:2px; font-weight:400; font-size:12px; letter-spacing:.04em; color:var(--muted); opacity:.8; }
+footer { margin-top:36px; padding-top:18px; border-top:1px solid var(--line); color:var(--muted); font-size:13px; }
+footer p { margin:0 0 8px; }
+kbd { padding:1px 6px; border:1px solid var(--line); border-bottom-width:2px; border-radius:4px; background:var(--card); font:11px/1.6 ui-monospace,monospace; }
+@media (max-width:1000px) {
+  .sheet { padding:56px 24px 96px; }
+  h1 { font-size:40px; }
+  h2 { font-size:24px; }
+  .stats, .metrics { grid-template-columns:repeat(2,1fr); }
+  dl.defs { grid-template-columns:7.5em minmax(0,1fr); }
+  .rail { display:none; }
+  .nav { right:18px; bottom:18px; }
+  .runhead { padding:14px 20px 0; }
+  .more { left:20px; bottom:20px; }
+}
+@media print {
+  body.deck { overflow:visible; }
+  #deck { position:static; display:block; transform:none !important; }
+  .page { width:auto; height:auto; overflow:visible; break-after:page; }
+  .chrome { display:none; }
+  .sheet > h2::before { display:none; }
+}
+"""
+
+DECK_JS = r"""
+(function () {
+  var flow = document.getElementById("flow");
+  var deck = document.getElementById("deck");
+  if (!flow || !deck) return;
+  var pages = [], page = null, sheet = null;
+  Array.prototype.slice.call(flow.children).forEach(function (node) {
+    var tag = node.tagName;
+    if (tag === "HEADER" || tag === "SECTION" || tag === "FOOTER") {
+      page = document.createElement("section");
+      page.className = "page";
+      sheet = document.createElement("div");
+      sheet.className = "sheet";
+      page.appendChild(sheet);
+      deck.appendChild(page);
+      pages.push(page);
+      sheet.appendChild(node);
+    } else if (sheet) {
+      sheet.appendChild(node);
+    }
+  });
+  flow.remove();
+  document.body.classList.add("deck");
+  var rail = document.getElementById("rail");
+  var now = document.getElementById("now");
+  var fill = document.querySelector(".chrome .bar i");
+  var more = document.getElementById("more");
+  var head = document.getElementById("head-title");
+  var prev = document.getElementById("prev");
+  var next = document.getElementById("next");
+  var dots = pages.map(function (p, i) {
+    var t = p.querySelector("h1, h2");
+    var title = t ? t.textContent.trim() : "第 " + (i + 1) + " 页";
+    var b = document.createElement("button");
+    b.type = "button";
+    b.title = (i + 1) + ". " + title;
+    b.setAttribute("aria-label", b.title);
+    b.dataset.headed = t ? "1" : "";
+    b.addEventListener("click", function () { go(i); });
+    rail.appendChild(b);
+    return b;
+  });
+  var index = 0;
+  function fits(p) { return p.scrollHeight <= p.clientHeight + 4; }
+  // 版式按 1440x900 设计，整页跟着屏幕等比放大（1920x1080 → 1.2）
+  function baseScale() {
+    var w = innerWidth / 1440;
+    var h = innerHeight / 900;
+    return Math.max(0.8, Math.min(1.9, Math.min(w, h)));
+  }
+  // 放大后还装不下的页再收，收到基准的 0.55 就让它自己滚
+  function autofit(p) {
+    var sheet = p.firstChild;
+    var base = baseScale();
+    var floor = base * 0.55;
+    var s = base;
+    sheet.style.zoom = s.toFixed(3);
+    for (var i = 0; i < 3; i++) {
+      if (p.scrollHeight <= p.clientHeight + 4) return;
+      s = Math.max(floor, s * (p.clientHeight - 8) / p.scrollHeight);
+      sheet.style.zoom = s.toFixed(3);
+    }
+  }
+  function autofitAll() {
+    document.documentElement.style.setProperty("--chrome", Math.max(1, Math.min(1.3, baseScale())).toFixed(2));
+    pages.forEach(autofit);
+    if (pages[index]) more.classList.toggle("on", !fits(pages[index]));
+  }
+  autofitAll();
+  var fitTimer = 0;
+  window.addEventListener("resize", function () {
+    clearTimeout(fitTimer);
+    fitTimer = setTimeout(autofitAll, 150);
+  });
+  function go(n) {
+    index = Math.max(0, Math.min(pages.length - 1, n));
+    deck.style.transform = "translateX(-" + index * 100 + "vw)";
+    now.textContent = index + 1 + " / " + pages.length;
+    head.textContent = index === 0 || !dots[index].dataset.headed ? "" : dots[index].title.replace(/^\d+\.\s*/, "");
+    dots.forEach(function (d, i) { d.classList.toggle("on", i === index); });
+    fill.style.width = (index + 1) / pages.length * 100 + "%";
+    prev.disabled = index === 0;
+    next.disabled = index === pages.length - 1;
+    var current = pages[index];
+    current.scrollTop = 0;
+    more.classList.toggle("on", !fits(current));
+    var sec = current.querySelector("section[id]");
+    if (sec) history.replaceState(null, "", "#" + sec.id);
+  }
+  var lock = 0;
+  function flip(dir) {
+    var t = Date.now();
+    if (t < lock) return;
+    lock = t + 560;
+    go(index + dir);
+  }
+  prev.addEventListener("click", function () { flip(-1); });
+  next.addEventListener("click", function () { flip(1); });
+  document.addEventListener("keydown", function (e) {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+    var k = e.key;
+    if (k === "ArrowRight" || k === "ArrowDown" || k === "PageDown" || k === " ") { e.preventDefault(); flip(1); }
+    else if (k === "ArrowLeft" || k === "ArrowUp" || k === "PageUp") { e.preventDefault(); flip(-1); }
+    else if (k === "Home") { e.preventDefault(); go(0); lock = Date.now() + 300; }
+    else if (k === "End") { e.preventDefault(); go(pages.length - 1); lock = Date.now() + 300; }
+  });
+  document.addEventListener("wheel", function (e) {
+    var p = pages[index];
+    var down = e.deltaY > 0;
+    var atTop = p.scrollTop <= 1;
+    var atEnd = p.scrollTop + p.clientHeight >= p.scrollHeight - 2;
+    if (!((down && atEnd) || (!down && atTop))) return;
+    if (Math.abs(e.deltaY) < 4) return;
+    e.preventDefault();
+    flip(down ? 1 : -1);
+  }, { passive: false });
+  var sx = 0, sy = 0, st = 0;
+  document.addEventListener("touchstart", function (e) {
+    sx = e.touches[0].clientX; sy = e.touches[0].clientY; st = Date.now();
+  }, { passive: true });
+  document.addEventListener("touchend", function (e) {
+    var dx = e.changedTouches[0].clientX - sx;
+    var dy = e.changedTouches[0].clientY - sy;
+    if (Date.now() - st > 700) return;
+    if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4) flip(dx < 0 ? 1 : -1);
+  }, { passive: true });
+  pages.forEach(function (p) {
+    p.addEventListener("scroll", function () {
+      if (p === pages[index]) more.classList.toggle("on", !fits(p));
+    }, { passive: true });
+  });
+  var start = 0;
+  if (location.hash.length > 1) {
+    var id = location.hash.slice(1);
+    pages.forEach(function (p, i) { if (i === 0 && p.querySelector("#" + id)) start = i; else if (p.querySelector("#" + id)) start = i; });
+  }
+  go(start);
+  // 外层页（pipeline.html 的成图章节）靠这个翻页：deck 是固定视口，contentWindow.scrollTo 不管用。
+  window.deckGo = function (id) {
+    if (!id) { go(0); return true; }
+    for (var i = 0; i < pages.length; i++) {
+      if (pages[i].querySelector("#" + id)) { go(i); return true; }
+    }
+    return false;
+  };
+})();
+"""
+
+
 def render(summary: dict) -> str:
     dims = summary.get("dimensions") or []
     codes = summary.get("codes") or []
@@ -795,8 +1311,9 @@ def render(summary: dict) -> str:
         for item in (summary.get("symbols") or {}).get("top") or []
     ]
     findings = "".join(f"<li>{_esc(line)}</li>" for line in summary.get("findings") or [])
+    dim_of = {code: dim for dim, group in (summary.get("code_groups") or {}).items() for code in group}
     defs = "".join(
-        f"<dt data-code='{_esc(code)}'>{_esc(code)}</dt><dd>{_esc(descriptions.get(code, ''))}</dd>"
+        f"<dt data-code='{_esc(code)}'>{_esc(code)}<span class='dimtag'>{_esc(dim_of.get(code, ''))}</span></dt><dd>{_esc(descriptions.get(code, ''))}</dd>"
         for code in codes
     )
     rules = summary.get("rules_core") or {}
@@ -834,9 +1351,7 @@ def render(summary: dict) -> str:
                 conc_rows.append((code, float(info.get("top_share") or 0), DIM_COLOR.get(dim, "#333")))
     conc_rows.sort(key=lambda item: item[1], reverse=True)
     residue = summary.get("residue_bigrams") or []
-    chips = "".join(
-        f"<span class='chip'>{_esc(item['gram'])}<small>{item['count']}</small></span>" for item in residue
-    ) or "<p class='empty'>残差还没有聚出来。</p>"
+    residue_rows = [(item["gram"], item["count"], "#7d7466") for item in residue[:16]]
     categories = (summary.get("symbols") or {}).get("by_category") or {}
     cat_rows = [(name, count, "#2f6f62") for name, count in sorted(categories.items(), key=lambda item: -item[1])]
     length = summary.get("length_coverage") or {}
@@ -862,54 +1377,12 @@ def render(summary: dict) -> str:
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>文脉 · 传统文化弹幕六维</title>
-<style>
-:root {{ color-scheme: light; --ink:#1c1915; --paper:#f3efe6; --line:#d9d0c1; --muted:#5e574c; }}
-* {{ box-sizing: border-box; }}
-body {{ margin:0; background:var(--paper); color:var(--ink); font:16px/1.55 "Segoe UI","PingFang SC","Noto Sans SC",sans-serif; }}
-main {{ max-width:1120px; margin:0 auto; padding:32px 20px 80px; }}
-header h1 {{ font: 600 48px/1.05 "Iowan Old Style","Palatino Linotype","Songti SC","Noto Serif SC",serif; margin:0 0 8px; }}
-.kicker {{ letter-spacing:.18em; font-size:12px; color:var(--muted); margin:0 0 12px; }}
-.lead {{ max-width:68ch; color:var(--muted); }}
-.stats, .metrics {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px; margin:20px 0; }}
-.stat {{ background:#fffdf8; border:1px solid var(--line); padding:12px 14px; }}
-.stat span {{ display:block; color:var(--muted); font-size:13px; }}
-.stat strong {{ font: 600 28px/1.2 "Iowan Old Style","Palatino Linotype",serif; }}
-section {{ margin-top:36px; }}
-h2 {{ font:600 22px/1.3 "Iowan Old Style","Palatino Linotype","Songti SC",serif; margin:0 0 8px; }}
-h3 {{ font:600 16px/1.3 "Songti SC","Noto Serif SC",serif; margin:14px 0 6px; }}
-.note {{ color:var(--muted); margin:0 0 12px; max-width:78ch; }}
-.chart {{ width:100%; height:auto; background:#fffdf8; border:1px solid var(--line); }}
-.lab {{ font-size:13px; fill:var(--ink); }}
-.val, .tick, .cell, .tiny {{ font-size:12px; fill:var(--muted); }}
-.tiny {{ font-size:10px; }}
-.grid {{ stroke:var(--line); stroke-width:1; }}
-.legend-row {{ display:flex; flex-wrap:wrap; gap:8px; margin:0 0 8px; }}
-.legend {{ border:1px solid var(--line); background:#fffdf8; padding:4px 10px; cursor:pointer; font:inherit; }}
-.legend::before, .swatch::before {{ content:""; display:inline-block; width:10px; height:10px; background:var(--c); margin-right:6px; }}
-.swatch {{ border:1px solid var(--line); background:#fffdf8; padding:4px 10px; }}
-.onbar {{ font-size:11px; fill:#fffdf8; }}
-.legend.off {{ opacity:.35; }}
-.findings {{ padding-left:1.2em; }}
-dl {{ display:grid; grid-template-columns:8em 1fr; gap:6px 12px; margin:0; }}
-dt {{ font-weight:600; cursor:pointer; }}
-dd {{ margin:0; color:var(--muted); }}
-#focus {{ background:#fffdf8; border-left:4px solid #9c2b1e; padding:10px 12px; min-height:3em; }}
-.chips {{ display:flex; flex-wrap:wrap; gap:8px; }}
-.chip {{ background:#fffdf8; border:1px solid var(--line); padding:4px 8px; }}
-.chip small {{ color:var(--muted); margin-left:6px; }}
-.warn {{ background:#fff4e8; border:1px solid #e2c39a; padding:8px 12px; }}
-input.search {{ width:100%; max-width:36em; padding:8px 10px; border:1px solid var(--line); background:#fffdf8; font:inherit; }}
-.match {{ display:block; width:100%; text-align:left; background:#fffdf8; border:1px solid var(--line); margin-top:-1px; padding:6px 10px; font:inherit; cursor:pointer; }}
-.detail {{ background:#fffdf8; border:1px solid var(--line); padding:12px 14px; margin-top:12px; }}
-table.plain {{ border-collapse:collapse; width:100%; background:#fffdf8; margin:0 0 14px; }}
-table.plain th, table.plain td {{ border:1px solid var(--line); padding:6px 8px; text-align:left; }}
-footer {{ color:var(--muted); font-size:13px; margin-top:28px; }}
-.hit {{ cursor:pointer; }}
-.empty {{ color:var(--muted); }}
+<style>{PAGE_CSS}
 </style>
 </head>
 <body>
-<main>
+<div id="deck">
+<main id="flow">
 <header>
 <p class="kicker">文脉 · 传统文化弹幕六维读法</p>
 <h1>观众在热门片子里怎样接收传统</h1>
@@ -923,6 +1396,8 @@ footer {{ color:var(--muted); font-size:13px; margin-top:28px; }}
 <div class="stat"><span>至少落入一类</span><strong>{_pct(summary.get('coded_rate') or 0)}</strong></div>
 <div class="stat"><span>多类并中</span><strong>{_pct(summary.get('multi_rate') or 0)}</strong></div>
 </div>
+{_title_chips(summary)}
+{_group_chips(summary)}
 <section>
 <h2>读下来的几句</h2>
 <ol class="findings">{findings}</ol>
@@ -931,6 +1406,7 @@ footer {{ color:var(--muted); font-size:13px; margin-top:28px; }}
 <h2>每万条弹幕里的六维</h2>
 <p class="note">绝对条数会让知识认知占满横轴，传播思辨只剩一条缝。这里把每一维换成每万条弹幕里出现多少次，稀有的维度才能和常见的维度放在同一张图里读。</p>
 {_per_10k(summary)}
+{_per10k_note(summary)}
 </section>
 <section id="composition">
 <h2>各组把编码用在哪里</h2>
@@ -966,6 +1442,7 @@ footer {{ color:var(--muted); font-size:13px; margin-top:28px; }}
 <h2>点名某个符号时，同一条落在哪一维</h2>
 <p class="note">点名本身就会落入知识认知，所以对照不是全库，而是所有点到符号的弹幕。倍数不低于 1.3、且该维至少 8 条，才算这个名字额外绑在知识认知以外的某一维上。至少 20 次点名才进入计算。</p>
 {_bindings_table(summary)}
+{_binding_note(summary)}
 </section>
 <section id="support">
 <h2>稀有类的支撑</h2>
@@ -989,16 +1466,19 @@ footer {{ color:var(--muted); font-size:13px; margin-top:28px; }}
 <h2>载体分组</h2>
 <p class="note">格子里是该类占该组全部弹幕的比例，不是占已编码弹幕的比例。颜色越深，这种接收越常见。</p>
 {_heatmap(summary)}
+{_rate_note(summary)}
 </section>
 <section>
 <h2>相对抬升</h2>
 <p class="note">格子是该组比例除以全库比例。1 表示和全库一样。高于 1 用朱色，低于 1 用青色。某一组弹幕很少时，倍数会抖，所以读的时候要同时看上一张的绝对比例。</p>
 {_lift(summary)}
+{_lift_note(summary)}
 </section>
 <section>
 <h2>是不是被一支片子带起来</h2>
 <p class="note">条形是这一类里，贡献最多的一支视频占了多少。接近一整条，就说明这个数主要来自头部片子，不能直接当成所有热门视频的共性。HHI 写在摘要里，页面只画头部占比。</p>
 {_share_bars(conc_rows[:12])}
+{_conc_note(summary)}
 </section>
 <section>
 <h2>片内维度怎么接上</h2>
@@ -1011,11 +1491,20 @@ footer {{ color:var(--muted); font-size:13px; margin-top:28px; }}
 {_lines(summary)}
 </section>
 <section>
-<h2>文化符号</h2>
+<h2>文化符号点名了什么</h2>
 <p class="note">点名器物、技艺、典籍、民俗、书画戏曲、文物遗址或人物。长名称优先，所以「清明上河图」不会被当成「清明」，「《大学》」也不会被学校名称里的「大学」带走。单独的「大学」「尚书」不收，避免把大学校名和兵部尚书算进典籍。</p>
 {_hbar(cat_rows)}
+</section>
+<section>
+<h2>点得最多的名字</h2>
+<p class="note">按点名条数排前十六。名字本身只说明它被提到过，绑在哪一维看下一张。</p>
 {_hbar(symbol_rows[:16])}
+</section>
+<section>
+<h2>符号点名的落在哪一维</h2>
+<p class="note">行是符号类别，列是一级维度。格子是同一条弹幕里点到这个类别、又落入该维的次数。颜色越深，同类点名里越集中在这一维。</p>
 {_symbol_dims(summary)}
+{_symbol_note(summary)}
 </section>
 <section>
 <h2>类与类一起出现</h2>
@@ -1042,22 +1531,32 @@ footer {{ color:var(--muted); font-size:13px; margin-top:28px; }}
 <section>
 <h2>码表没盖住的字</h2>
 <p class="note">只从未编码、也不是纯笑声的句子里抽二字。用来看码表还缺什么，不是另一套主题模型。</p>
-<div class="chips">{chips}</div>
+{_hbar(residue_rows, title="未编码里的高频二字")}
+{_residue_note(summary)}
 </section>
 <section>
 <h2>规则和字符模型</h2>
 <p class="note">核心句和难句都是团队自写的，用来锁操作化定义，并公开规则盖不住的说法。真实弹幕上的模型分数只是在对照规则银标。</p>
 <div class="metrics">{metric_html}</div>
+{_eval_table(summary)}
+{_model_misses(summary)}
 </section>
 <section>
 <h2>十七类定义</h2>
-<dl>{defs}</dl>
+<dl class="defs">{defs}</dl>
 </section>
+<section>
+<h2>四条口径，带到答辩上说</h2>
+<ol class="findings solo">{_closing(summary)}</ol>
+{_title_chips(summary)}
+{_funnel_table(summary)}
 <footer>
 <p>{_esc(summary.get('rights') or '')}</p>
 <p>作品评价看创作质量，观看体验看加载、字幕和时长，两者分开。知识性纠错进知识补证，不进制作诟病，除非句子同时在说制作。</p>
 </footer>
+</section>
 </main>
+</div>
 <script>
 const DATA = {payload};
 const focus = document.getElementById("focus");
@@ -1086,6 +1585,14 @@ document.querySelectorAll(".legend").forEach((button) => {{
   }});
 }});
 </script>
+<div class="chrome">
+<div class="bar"><i></i></div>
+<div class="runhead"><span>文脉 · 传统文化弹幕六维</span><b id="head-title"></b></div>
+<div class="rail" id="rail"></div>
+<div class="more" id="more">↕ 本页可滚动</div>
+<div class="nav"><button type="button" id="prev" aria-label="上一页">‹</button><span id="now">1 / 1</span><button type="button" id="next" aria-label="下一页">›</button></div>
+</div>
+<script>{DECK_JS}</script>
 </body>
 </html>
 """
