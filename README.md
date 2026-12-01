@@ -1,5 +1,7 @@
 # 文脉：传统文化热门视频的弹幕六维读法
 
+> [English](README.en.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [Español](README.es.md) | [Deutsch](README.de.md) | [Français](README.fr.md) | [日本語](README.ja.md) | [Português](README.pt.md) | [한국어](README.ko.md) | [العربية](README.ar.md) | [Русский](README.ru.md) | [Italiano](README.it.md)
+
 2026 AIC「AI+开源」作品。热门传统文化视频下的弹幕很多，人工按六维十七类来编码看不过来。这个仓库把码表做成可复算的流程：规则负责可解释的编码，字符模型对照规则还盖不住的说法，离线页面把时间、符号和载体分组画出来。
 
 赛题资料、方案与仿真放在 [`plan/`](plan/)（原 `aicomp-wenmai-plan` 仓库，已合并进来）。
